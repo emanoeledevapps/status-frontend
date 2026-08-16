@@ -65,26 +65,50 @@ export async function GET(request: Request) {
       fetchDO('memory_available')
     ]);
 
-    // Processar CPU
-    // Se a DO retornar idle (porcentagem), calc: (100 - idle*100) ou (1 - idle)*100
-    // Digital Ocean CPU values are commonly 0.0 to 1.0 representing %.
-    // Contudo, se não vier "idle", caímos no mock (pra não falhar na interface).
-    let cpuMetrics = [];
-    const idleSeries = cpuData?.data?.result?.find((r: any) => r.metric?.mode === 'idle');
-    if (idleSeries && idleSeries.values) {
-      cpuMetrics = idleSeries.values.map((v: [number, string]) => {
-        const val = parseFloat(v[1]);
-        // Se val estiver entre 0 e 1, multiplicamos por 100 para ser a % idle.
-        const isDecimal = val <= 1;
-        const idlePercent = isDecimal ? val * 100 : val;
-        let usage = 100 - idlePercent;
-        usage = Math.max(0, Math.min(100, usage));
+    // Processar CPU via Delta Counters (DigitalOcean CPU metrics return total accumulated seconds per mode)
+    let cpuMetrics: { time: string; value: number }[] = [];
+    const cpuResult = cpuData?.data?.result || [];
+    
+    if (cpuResult.length > 0 && cpuResult[0].values.length > 1) {
+      // Como os pontos vem alinhados no tempo (mesmos timestamps), iteramos pelo array de timestamps do primeiro mode
+      const numPoints = cpuResult[0].values.length;
+      
+      for (let i = 1; i < numPoints; i++) {
+        let prevTotal = 0;
+        let currTotal = 0;
+        let prevIdle = 0;
+        let currIdle = 0;
+
+        for (const modeData of cpuResult) {
+          if (!modeData.values[i-1] || !modeData.values[i]) continue;
+          
+          const pVal = parseFloat(modeData.values[i-1][1]) || 0;
+          const cVal = parseFloat(modeData.values[i][1]) || 0;
+          
+          prevTotal += pVal;
+          currTotal += cVal;
+          
+          if (modeData.metric?.mode === 'idle') {
+            prevIdle += pVal;
+            currIdle += cVal;
+          }
+        }
+
+        const deltaTotal = currTotal - prevTotal;
+        const deltaIdle = currIdle - prevIdle;
         
-        return {
-          time: new Date(v[0] * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        let usage = 0;
+        if (deltaTotal > 0) {
+           usage = (1 - (deltaIdle / deltaTotal)) * 100;
+           usage = Math.max(0, Math.min(100, usage));
+        }
+
+        const timestamp = cpuResult[0].values[i][0];
+        cpuMetrics.push({
+          time: new Date(timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           value: Number(usage.toFixed(2))
-        };
-      });
+        });
+      }
     } else {
       cpuMetrics = generateMockData('cpu');
     }
